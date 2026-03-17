@@ -1,0 +1,32 @@
+# Stage 1: Builder
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Install dependencies needed for Prisma
+RUN apk add --no-cache openssl
+
+COPY package*.json ./
+COPY prisma ./prisma/
+RUN npm ci
+
+COPY . 
+RUN npx prisma generate
+RUN npm run build
+
+# Stage 2: Production Runner
+FROM node:20-alpine
+
+WORKDIR /app
+
+RUN apk add --no-cache openssl
+
+COPY --from=builder /app/package*.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/prisma ./prisma
+
+# App Runner dynamically assigns the PORT, but we expose 8080 as a default
+EXPOSE 8080
+
+CMD ["npm", "start"]

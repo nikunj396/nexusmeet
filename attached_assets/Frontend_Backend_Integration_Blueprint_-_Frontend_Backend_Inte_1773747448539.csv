@@ -1,0 +1,5 @@
+Action,Method,Endpoint,Body/Params,Response
+Create Meeting,POST,/meetings,"{ ""title"": ""string"", ""maxParticipants"": 100 }",Meeting object with joinToken
+Join Meeting (Pre-flight),GET,/meetings/join/:token,Params: token (UUID),"{ meeting: {...}, iceServers: [...] } "
+End Meeting,POST,/meetings/:id/end,Params: id (UUID),{ success: true }
+Health Check,GET,/health,None,"{ status: ""ok"" } "
