@@ -1,0 +1,260 @@
+Make a homepage for a online meeting web app like Zoom with a start now button on the page.
+
+Enable sign in and sign up using firebase
+I have enabled two providers Google and GitHub
+Here is my Supabase SQL
+-- WARNING: This schema is for context only and is not meant to be run.
+-- Table order and constraints may not be valid for execution.
+CREATE TABLE public.audit_logs (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+user_id uuid,
+action character varying NOT NULL,
+metadata jsonb DEFAULT '{}'::jsonb,
+ip_address inet,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT audit_logs_pkey PRIMARY KEY (id)
+);
+CREATE TABLE public.chat_messages (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+meeting_id uuid NOT NULL,
+sender_id uuid,
+content text NOT NULL,
+is_edited boolean DEFAULT false,
+is_deleted boolean DEFAULT false,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT chat_messages_pkey PRIMARY KEY (id),
+CONSTRAINT chat_messages_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id),
+CONSTRAINT chat_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.direct_messages (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+sender_id uuid NOT NULL,
+receiver_id uuid NOT NULL,
+content text NOT NULL,
+is_edited boolean DEFAULT false,
+is_deleted boolean DEFAULT false,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT direct_messages_pkey PRIMARY KEY (id),
+CONSTRAINT direct_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id),
+CONSTRAINT direct_messages_receiver_id_fkey FOREIGN KEY (receiver_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.meeting_events (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+meeting_id uuid NOT NULL,
+participant_id uuid NOT NULL,
+event_type USER-DEFINED NOT NULL,
+payload jsonb DEFAULT '{}'::jsonb,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT meeting_events_pkey PRIMARY KEY (id)
+);
+CREATE TABLE public.meeting_participants (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+meeting_id uuid NOT NULL,
+user_id uuid,
+guest_name character varying,
+role USER-DEFINED NOT NULL DEFAULT 'participant'::participant_role_enum,
+mic_state boolean DEFAULT false,
+cam_state boolean DEFAULT false,
+connection_quality USER-DEFINED DEFAULT 'good'::connection_quality_enum,
+device_type USER-DEFINED,
+join_time timestamp with time zone NOT NULL DEFAULT now(),
+leave_time timestamp with time zone,
+CONSTRAINT meeting_participants_pkey PRIMARY KEY (id),
+CONSTRAINT meeting_participants_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id),
+CONSTRAINT meeting_participants_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.meeting_recordings (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+meeting_id uuid NOT NULL,
+file_url text NOT NULL,
+file_size bigint,
+storage_provider character varying,
+checksum text,
+duration_seconds integer,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT meeting_recordings_pkey PRIMARY KEY (id),
+CONSTRAINT meeting_recordings_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id)
+);
+CREATE TABLE public.meeting_rooms (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+org_id uuid NOT NULL,
+owner_id uuid NOT NULL,
+name character varying NOT NULL,
+slug character varying NOT NULL UNIQUE,
+passcode_hash character varying,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+deleted_at timestamp with time zone,
+CONSTRAINT meeting_rooms_pkey PRIMARY KEY (id),
+CONSTRAINT meeting_rooms_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id),
+CONSTRAINT meeting_rooms_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.meeting_stats (
+meeting_id uuid NOT NULL,
+peak_participants integer DEFAULT 0,
+total_messages integer DEFAULT 0,
+total_duration_seconds integer DEFAULT 0,
+updated_at timestamp with time zone DEFAULT now(),
+CONSTRAINT meeting_stats_pkey PRIMARY KEY (meeting_id),
+CONSTRAINT meeting_stats_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id)
+);
+CREATE TABLE public.meetings (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+org_id uuid NOT NULL,
+room_id uuid,
+host_id uuid NOT NULL,
+title character varying NOT NULL,
+type USER-DEFINED NOT NULL,
+status USER-DEFINED NOT NULL DEFAULT 'scheduled'::meeting_status_enum,
+start_time timestamp with time zone NOT NULL,
+end_time timestamp with time zone,
+max_participants integer DEFAULT 100,
+is_recording_enabled boolean DEFAULT false,
+join_token uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT meetings_pkey PRIMARY KEY (id),
+CONSTRAINT meetings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id),
+CONSTRAINT meetings_room_id_fkey FOREIGN KEY (room_id) REFERENCES public.meeting_rooms(id),
+CONSTRAINT meetings_host_id_fkey FOREIGN KEY (host_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.organizations (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+name character varying NOT NULL,
+billing_tier character varying DEFAULT 'free'::character varying,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+deleted_at timestamp with time zone,
+CONSTRAINT organizations_pkey PRIMARY KEY (id)
+);
+CREATE TABLE public.rate_limits (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+user_id uuid,
+ip_address inet NOT NULL,
+action character varying NOT NULL,
+created_at timestamp with time zone DEFAULT now(),
+CONSTRAINT rate_limits_pkey PRIMARY KEY (id),
+CONSTRAINT rate_limits_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.sessions (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+user_id uuid NOT NULL,
+device_id uuid DEFAULT gen_random_uuid(),
+ip_address inet,
+user_agent text,
+refresh_token_hash character varying NOT NULL,
+expires_at timestamp with time zone NOT NULL,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT sessions_pkey PRIMARY KEY (id),
+CONSTRAINT sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.user_profiles (
+user_id uuid NOT NULL,
+display_name character varying NOT NULL,
+avatar_url text,
+timezone character varying DEFAULT 'UTC'::character varying,
+preferences jsonb DEFAULT '{}'::jsonb,
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+CONSTRAINT user_profiles_pkey PRIMARY KEY (user_id),
+CONSTRAINT user_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.users (
+id uuid NOT NULL DEFAULT gen_random_uuid(),
+org_id uuid,
+email character varying NOT NULL UNIQUE,
+password_hash character varying,
+auth_provider USER-DEFINED DEFAULT 'email'::auth_provider_enum,
+is_verified boolean DEFAULT false,
+role USER-DEFINED DEFAULT 'member'::user_role_enum,
+created_at timestamp with time zone NOT NULL DEFAULT now(),
+updated_at timestamp with time zone NOT NULL DEFAULT now(),
+deleted_at timestamp with time zone,
+CONSTRAINT users_pkey PRIMARY KEY (id),
+CONSTRAINT users_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id)
+);
+My credentials
+Firebase Configuration
+VITE_FIREBASE_API_KEY=AIzaSyD7nSbCZocVB5YpAf5V8KsUmqm-G0cflYE
+VITE_FIREBASE_AUTH_DOMAIN=meet-d7b95.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=meet-d7b95
+VITE_FIREBASE_STORAGE_BUCKET=meet-d7b95.firebasestorage.app
+VITE_FIREBASE_MESSAGING_SENDER_ID=31960412946
+VITE_FIREBASE_APP_ID=1:31960412946:web:34cd6f898a349bb9a079cb
+SUPABASE_URL=https://eslozrabziwinovsoaen.supabase.co
+SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVzbG96cmFieml3aW5vdnNvYWVuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM2NzMzNzksImV4cCI6MjA4OTI0OTM3OX0.x_hSMYAj-4qrdMuu9_RCnkoMKcqiIm2G0OUBIKt4cO0
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVzbG96cmFieml3aW5vdnNvYWVuIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3MzY3MzM3OSwiZXhwIjoyMDg5MjQ5Mzc5fQ.VTUKB27gSQgYB5mPKoCZW1JljqVGxdO-_CVBDX0PV7I
+SUPABASE_ID=eslozrabziwinovsoaen
+SMTP Configuration
+SMTP_SERVER=smtp-relay.brevo.com
+SMTP_PORT=587
+SMTP_LOGIN=90e4a8001@smtp-brevo.com
+SMTP_KEY=xsmtpsib-4ed359369ed16cfd263b07360db34ca6fdc25ae256e789e1cd83146ad8d3ec57-o9pGVtzS3bFoxZPL
+SENDER_EMAIL=hello@lenscape-studio.in
+add Email sign in and sign up for the app.
+Use SMTP
+SMTP_SERVER = "smtp-relay.brevo.com"
+SMTP_PORT = 587
+SMTP_LOGIN = "90e4a8001@smtp-brevo.com"
+SMTP_KEY = "xsmtpsib-4ed359369ed16cfd263b07360db34ca6fdc25ae256e789e1cd83146ad8d3ec57-o9pGVtzS3bFoxZPL"
+SENDER_EMAIL = "hello@lenscape-studio.in"
+Sign up flow.
+User click sign up
+Sign up dialog box open ask for Email or can choose other provider such as Google or Github
+If choosen Email
+ask password
+Password requirements
+Minimum 8 characters and use of special character
+then send the confomation OTP to the user email if successful
+User will sign up
+Automatically add the user to the database
+If any provider (Google/Github)
+if successful automatically fill up the email and ask for password
+then the user can sign up (skip sending verification email if user use a sign in provider)
+automatically save the user email, password and provider to the Database.
+Sign in
+User can sign in with email and password.
+User can also sign in with a provider.
+When the user sign in with a Auth provider
+Remove the Email input and ask for password
+after the password
+Insert the user to the Supabase
+skip the email verification part as the email is already verified. After password redirect the user to Dashboard.
+Use need to sign in with the same provider.
+User can also sign in using Provider email and password.
+Sign up logic explained
+when user enter email and password and click sign up
+send email verification code and if it it is entered redirect to dashboard.
+If user choose any sign up provider such as Google
+Remove the Email input and ask for password and then Sign up
+If the user use a email and it conflict with a existing email
+show; User with this email already exist please sign in
+If the user use provider to sign up and signed up successfully
+and then again Sign up with same email but different provider. Show User with this email already exist.
+Sign in
+if the user sign in with Email password. redirect to dashboard
+If the user sign in with Provider ask password and then redirect to dashboard
+If the user sign in with different provider but with same email show
+Please sign in using your original sign-in method
+Sign-Up Errors
+Email already exists (email signup)
+An account with this email already exists. Please sign in.
+Email already exists (different provider used)
+An account with this email already exists. Please sign in.
+Verification code invalid
+Invalid verification code. Please try again.
+Verification code expired
+Verification code expired. Request a new code.
+Signup failed (general error)
+Unable to create account. Please try again.
+Sign-In Errors
+Wrong password
+Invalid email or password.
+Provider mismatch
+Please sign in using your original sign-in method.
+Account not found
+Invalid email or password.
+Provider authentication failed
+Authentication failed. Please try again.
+Do not support Account linking.
