@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { meetingApi, Meeting } from "@/lib/api";
+import { ensureBackendToken } from "@/lib/token";
 import { useToast } from "@/hooks/use-toast";
 import {
   Video,
@@ -20,7 +21,7 @@ import {
   ChevronRight,
   Loader2,
   CheckCircle,
-  XCircle,
+  Shield,
 } from "lucide-react";
 
 export default function Dashboard() {
@@ -36,6 +37,7 @@ export default function Dashboard() {
   const [creating, setCreating] = useState(false);
   const [joining, setJoining] = useState(false);
   const [createdMeeting, setCreatedMeeting] = useState<Meeting | null>(null);
+  const [tokenReady, setTokenReady] = useState(false);
 
   const displayName = user?.displayName || user?.email?.split("@")[0] || "User";
   const initials = displayName
@@ -50,6 +52,28 @@ export default function Dashboard() {
     navigate("/");
   };
 
+  async function prepareToken(): Promise<boolean> {
+    if (!user) return false;
+    try {
+      await ensureBackendToken(user.uid, user.email ?? "");
+      setTokenReady(true);
+      return true;
+    } catch (err: any) {
+      toast({ title: "Auth error", description: err.message, variant: "destructive" });
+      return false;
+    }
+  }
+
+  const handleOpenCreate = async () => {
+    const ok = await prepareToken();
+    if (ok) setCreateOpen(true);
+  };
+
+  const handleOpenJoin = async () => {
+    const ok = await prepareToken();
+    if (ok) setJoinOpen(true);
+  };
+
   const handleCreateMeeting = async () => {
     if (!meetingTitle.trim()) {
       toast({ title: "Please enter a meeting title", variant: "destructive" });
@@ -57,7 +81,12 @@ export default function Dashboard() {
     }
     setCreating(true);
     try {
-      const meeting = await meetingApi.create({ title: meetingTitle.trim(), maxParticipants });
+      const meeting = await meetingApi.create({
+        title: meetingTitle.trim(),
+        type: "instant",
+        start_time: new Date().toISOString(),
+        max_participants: maxParticipants,
+      });
       setCreatedMeeting(meeting);
       toast({ title: "Meeting created!", description: `"${meeting.title}" is ready.` });
     } catch (err: any) {
@@ -75,11 +104,10 @@ export default function Dashboard() {
     }
     setJoining(true);
     try {
-      const { meeting } = await meetingApi.join(token);
-      navigate(`/meeting/${meeting.join_token}?title=${encodeURIComponent(meeting.title)}`);
+      setJoinOpen(false);
+      navigate(`/meeting/${token}`);
     } catch (err: any) {
       toast({ title: "Failed to join meeting", description: err.message, variant: "destructive" });
-    } finally {
       setJoining(false);
     }
   };
@@ -91,7 +119,9 @@ export default function Dashboard() {
 
   const startCreatedMeeting = () => {
     if (!createdMeeting) return;
-    navigate(`/meeting/${createdMeeting.join_token}?title=${encodeURIComponent(createdMeeting.title)}&host=true`);
+    navigate(
+      `/meeting/${createdMeeting.join_token}?title=${encodeURIComponent(createdMeeting.title)}&host=true&meetingId=${createdMeeting.id}`
+    );
   };
 
   const resetCreateDialog = () => {
@@ -99,6 +129,12 @@ export default function Dashboard() {
     setCreatedMeeting(null);
     setMeetingTitle("");
     setMaxParticipants(100);
+  };
+
+  const handleInlineJoin = async () => {
+    const ok = await prepareToken();
+    if (!ok) return;
+    await handleJoinMeeting();
   };
 
   return (
@@ -114,13 +150,18 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-3">
+            {tokenReady && (
+              <span className="flex items-center gap-1 text-xs text-green-600 bg-green-50 px-2 py-1 rounded-full">
+                <Shield className="w-3 h-3" /> Authenticated
+              </span>
+            )}
             <button className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors">
               <Settings className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2.5 pl-3 border-l border-gray-200">
-              <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-sm font-semibold">
+              <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-sm font-semibold overflow-hidden">
                 {user?.photoURL ? (
-                  <img src={user.photoURL} alt="avatar" className="w-8 h-8 rounded-full object-cover" />
+                  <img src={user.photoURL} alt="avatar" className="w-8 h-8 object-cover" />
                 ) : (
                   initials
                 )}
@@ -142,9 +183,8 @@ export default function Dashboard() {
         </div>
       </header>
 
-      {/* Main Content */}
+      {/* Main */}
       <main className="max-w-7xl mx-auto px-6 py-10">
-        {/* Welcome */}
         <div className="mb-10">
           <h1 className="text-3xl font-bold text-gray-900">
             Good {getGreeting()}, {displayName.split(" ")[0]} 👋
@@ -156,7 +196,7 @@ export default function Dashboard() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 mb-12">
           {/* New Meeting */}
           <button
-            onClick={() => setCreateOpen(true)}
+            onClick={handleOpenCreate}
             className="group relative bg-blue-600 hover:bg-blue-700 text-white rounded-2xl p-6 text-left transition-all hover:scale-[1.02] hover:shadow-lg hover:shadow-blue-200"
           >
             <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center mb-4 group-hover:bg-white/30 transition-colors">
@@ -169,7 +209,7 @@ export default function Dashboard() {
 
           {/* Join Meeting */}
           <button
-            onClick={() => setJoinOpen(true)}
+            onClick={handleOpenJoin}
             className="group relative bg-white hover:bg-gray-50 border border-gray-200 hover:border-blue-200 text-gray-800 rounded-2xl p-6 text-left transition-all hover:scale-[1.02] hover:shadow-md"
           >
             <div className="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center mb-4 group-hover:bg-blue-100 transition-colors">
@@ -180,14 +220,14 @@ export default function Dashboard() {
             <ChevronRight className="absolute right-5 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-300 opacity-0 group-hover:opacity-100 transition-opacity" />
           </button>
 
-          {/* Schedule */}
-          <button className="group relative bg-white hover:bg-gray-50 border border-gray-200 hover:border-purple-200 text-gray-800 rounded-2xl p-6 text-left transition-all hover:scale-[1.02] hover:shadow-md opacity-60 cursor-not-allowed">
+          {/* Schedule (coming soon) */}
+          <div className="group relative bg-white border border-gray-200 text-gray-800 rounded-2xl p-6 text-left opacity-60 cursor-not-allowed">
             <div className="w-12 h-12 bg-purple-50 rounded-xl flex items-center justify-center mb-4">
               <Clock className="w-6 h-6 text-purple-600" />
             </div>
             <h3 className="text-lg font-semibold mb-1 text-gray-900">Schedule</h3>
             <p className="text-gray-400 text-sm">Coming soon</p>
-          </button>
+          </div>
         </div>
 
         {/* Stats Row */}
@@ -210,19 +250,19 @@ export default function Dashboard() {
           ))}
         </div>
 
-        {/* Quick Join by Code */}
+        {/* Inline Quick Join */}
         <div className="bg-white border border-gray-100 rounded-2xl p-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Join with a Code</h2>
           <div className="flex gap-3 max-w-md">
             <Input
-              placeholder="Enter meeting code (UUID)"
+              placeholder="Paste meeting code (UUID)..."
               value={joinToken}
               onChange={(e) => setJoinToken(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleJoinMeeting()}
+              onKeyDown={(e) => e.key === "Enter" && handleInlineJoin()}
               className="h-11 border-gray-200 font-mono text-sm"
             />
             <Button
-              onClick={handleJoinMeeting}
+              onClick={handleInlineJoin}
               disabled={joining}
               className="h-11 bg-blue-600 hover:bg-blue-700 text-white px-5 whitespace-nowrap"
             >
@@ -275,7 +315,7 @@ export default function Dashboard() {
                   disabled={creating}
                   className="bg-blue-600 hover:bg-blue-700 text-white"
                 >
-                  {creating ? <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Creating...</> : "Create Meeting"}
+                  {creating ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Creating...</> : "Create Meeting"}
                 </Button>
               </DialogFooter>
             </>
@@ -290,7 +330,9 @@ export default function Dashboard() {
               </div>
 
               <div className="space-y-2">
-                <Label className="text-gray-500 text-xs font-medium uppercase tracking-wider">Meeting Code (share this)</Label>
+                <Label className="text-gray-500 text-xs font-medium uppercase tracking-wider">
+                  Meeting Code — share this with participants
+                </Label>
                 <div className="flex items-center gap-2 p-3 bg-gray-50 border border-gray-200 rounded-lg">
                   <code className="flex-1 text-sm font-mono text-gray-700 break-all">{createdMeeting.join_token}</code>
                   <button
@@ -300,7 +342,6 @@ export default function Dashboard() {
                     <Copy className="w-4 h-4" />
                   </button>
                 </div>
-                <p className="text-xs text-gray-400">Share this code with participants so they can join.</p>
               </div>
 
               <div className="flex gap-3">
@@ -347,7 +388,7 @@ export default function Dashboard() {
               disabled={joining}
               className="bg-blue-600 hover:bg-blue-700 text-white"
             >
-              {joining ? <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Joining...</> : "Join Meeting"}
+              {joining ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Joining...</> : "Join Meeting"}
             </Button>
           </DialogFooter>
         </DialogContent>

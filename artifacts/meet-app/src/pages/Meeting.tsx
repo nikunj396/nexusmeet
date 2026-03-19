@@ -4,35 +4,36 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/AuthContext";
 import { meetingApi } from "@/lib/api";
+import { getStoredToken } from "@/lib/token";
 import { useToast } from "@/hooks/use-toast";
-import { getAuth } from "firebase/auth";
 import { io, Socket } from "socket.io-client";
 import {
-  Mic,
-  MicOff,
-  Video,
-  VideoOff,
-  PhoneOff,
-  MessageSquare,
-  Users,
-  Copy,
-  Send,
-  Loader2,
-  X,
-  ScreenShare,
-  MoreVertical,
+  Mic, MicOff, Video, VideoOff, PhoneOff,
+  MessageSquare, Users, Copy, Send, Loader2,
+  X, ScreenShare, MoreVertical,
 } from "lucide-react";
 
 interface ChatMessage {
   id: string;
-  sender: string;
+  sender_id: string;
   content: string;
   time: string;
 }
 
+interface RemotePeer {
+  userId: string;
+  socketId: string;
+  stream: MediaStream | null;
+}
+
 const BACKEND_URL =
-  import.meta.env.VITE_BACKEND_URL ||
-  "https://qztc3d9hpg.us-east-1.awsapprunner.com";
+  (import.meta.env.VITE_BACKEND_URL as string) ||
+  "https://nyfk9tpdmr.ap-northeast-1.awsapprunner.com";
+
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
 
 export default function Meeting() {
   const params = useParams<{ token: string }>();
@@ -52,7 +53,7 @@ export default function Meeting() {
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
-  const [participants, setParticipants] = useState<string[]>([]);
+  const [peers, setPeers] = useState<RemotePeer[]>([]);
   const [ending, setEnding] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -60,128 +61,278 @@ export default function Meeting() {
   const socketRef = useRef<Socket | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  const token = params.token;
+  const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+
+  const joinToken = params.token;
   const displayName = user?.displayName || user?.email?.split("@")[0] || "Guest";
 
-  // Parse query params
   useEffect(() => {
-    const searchParams = new URLSearchParams(window.location.search);
-    const t = searchParams.get("title");
-    const h = searchParams.get("host");
+    const sp = new URLSearchParams(window.location.search);
+    const t = sp.get("title");
+    const h = sp.get("host");
+    const id = sp.get("meetingId");
     if (t) setMeetingTitle(decodeURIComponent(t));
     if (h === "true") setIsHost(true);
+    if (id) setMeetingId(id);
   }, []);
 
-  // Initialize media + meeting
+  const createPeerConnection = useCallback(
+    (targetSocketId: string, targetUserId: string): RTCPeerConnection => {
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+
+      localStreamRef.current?.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current!);
+      });
+
+      pc.ontrack = (event) => {
+        const stream = event.streams[0];
+        setPeers((prev) =>
+          prev.map((p) =>
+            p.socketId === targetSocketId ? { ...p, stream } : p
+          )
+        );
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && socketRef.current) {
+          socketRef.current.emit("webrtc-ice-candidate", {
+            targetSocketId,
+            candidate: event.candidate,
+          });
+        }
+      };
+
+      peerConnectionsRef.current.set(targetSocketId, pc);
+      return pc;
+    },
+    []
+  );
+
+  const removePeer = useCallback((socketId: string) => {
+    const pc = peerConnectionsRef.current.get(socketId);
+    if (pc) {
+      pc.close();
+      peerConnectionsRef.current.delete(socketId);
+    }
+    setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
 
     const init = async () => {
       setLoading(true);
+
+      const backendToken = getStoredToken();
+      if (!backendToken) {
+        setError("No auth token found. Please go back to dashboard and try again.");
+        setLoading(false);
+        return;
+      }
+
       try {
-        // Get camera/mic
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-          if (!cancelled) {
-            localStreamRef.current = stream;
-            if (localVideoRef.current) {
-              localVideoRef.current.srcObject = stream;
-            }
-          }
-        } catch {
-          toast({ title: "Camera/mic access denied", description: "You'll join without video/audio.", variant: "destructive" });
-        }
-
-        // Fetch meeting info
-        const { meeting } = await meetingApi.join(token);
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: true,
+        });
         if (!cancelled) {
-          setMeetingId(meeting.id);
-          setMeetingTitle(meeting.title);
+          localStreamRef.current = stream;
+          if (localVideoRef.current) localVideoRef.current.srcObject = stream;
         }
+      } catch {
+        toast({
+          title: "Camera/mic access denied",
+          description: "Joining without video/audio.",
+          variant: "destructive",
+        });
+      }
 
-        // Connect to socket
-        const auth = getAuth();
-        const firebaseToken = await auth.currentUser?.getIdToken();
-        if (firebaseToken && !cancelled) {
-          const socket = io(BACKEND_URL, {
-            auth: { token: firebaseToken },
-            transports: ["websocket"],
-          });
-          socketRef.current = socket;
+      if (cancelled) return;
 
-          socket.on("connect", () => {
-            socket.emit("join-room", { meetingId: meeting.id });
-          });
+      const socket = io(BACKEND_URL, {
+        auth: { token: backendToken },
+        transports: ["websocket", "polling"],
+      });
+      socketRef.current = socket;
 
-          socket.on("user-joined", ({ userId }: { userId: string }) => {
-            setParticipants((prev) =>
-              prev.includes(userId) ? prev : [...prev, userId]
-            );
-          });
+      socket.on("connect", () => {
+        socket.emit("join-meeting", {
+          joinToken,
+          micState: micOn,
+          camState: camOn,
+        });
+        setLoading(false);
+      });
 
-          socket.on("user-left", ({ userId }: { userId: string }) => {
-            setParticipants((prev) => prev.filter((p) => p !== userId));
-          });
-
-          socket.on("chat-message", (msg: { sender: string; content: string }) => {
-            setMessages((prev) => [
-              ...prev,
-              { id: Math.random().toString(), sender: msg.sender, content: msg.content, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) },
-            ]);
-          });
-        }
-
-        if (!cancelled) setLoading(false);
-      } catch (err: any) {
+      socket.on("connect_error", (err) => {
         if (!cancelled) {
-          setError(err.message || "Failed to join meeting");
+          setError(`Connection failed: ${err.message}`);
           setLoading(false);
         }
-      }
+      });
+
+      socket.on("error", ({ message }: { message: string }) => {
+        if (!cancelled) {
+          setError(message);
+          setLoading(false);
+        }
+      });
+
+      socket.on(
+        "user-joined",
+        async ({ userId, socketId }: { userId: string; socketId: string }) => {
+          if (cancelled) return;
+          setPeers((prev) => {
+            if (prev.some((p) => p.socketId === socketId)) return prev;
+            return [...prev, { userId, socketId, stream: null }];
+          });
+
+          const pc = createPeerConnection(socketId, userId);
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            socket.emit("webrtc-offer", { targetSocketId: socketId, offer });
+          } catch {}
+        }
+      );
+
+      socket.on(
+        "user-left",
+        ({ socketId }: { socketId: string }) => {
+          removePeer(socketId);
+        }
+      );
+
+      socket.on(
+        "webrtc-offer",
+        async ({
+          senderSocketId,
+          offer,
+        }: {
+          senderSocketId: string;
+          offer: RTCSessionDescriptionInit;
+        }) => {
+          if (cancelled) return;
+          let pc = peerConnectionsRef.current.get(senderSocketId);
+          if (!pc) {
+            const peer = peers.find((p) => p.socketId === senderSocketId);
+            pc = createPeerConnection(senderSocketId, peer?.userId ?? senderSocketId);
+          }
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(offer));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit("webrtc-answer", { targetSocketId: senderSocketId, answer });
+          } catch {}
+        }
+      );
+
+      socket.on(
+        "webrtc-answer",
+        async ({
+          senderSocketId,
+          answer,
+        }: {
+          senderSocketId: string;
+          answer: RTCSessionDescriptionInit;
+        }) => {
+          const pc = peerConnectionsRef.current.get(senderSocketId);
+          if (pc) {
+            try {
+              await pc.setRemoteDescription(new RTCSessionDescription(answer));
+            } catch {}
+          }
+        }
+      );
+
+      socket.on(
+        "webrtc-ice-candidate",
+        async ({
+          senderSocketId,
+          candidate,
+        }: {
+          senderSocketId: string;
+          candidate: RTCIceCandidateInit;
+        }) => {
+          const pc = peerConnectionsRef.current.get(senderSocketId);
+          if (pc) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch {}
+          }
+        }
+      );
+
+      socket.on("chat-message", (msg: { id: string; sender_id: string; content: string; created_at: string }) => {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: msg.id ?? Math.random().toString(),
+            sender_id: msg.sender_id,
+            content: msg.content,
+            time: new Date(msg.created_at ?? Date.now()).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+          },
+        ]);
+      });
+
+      socket.on("meeting-ended", () => {
+        toast({ title: "Meeting ended by the host." });
+        localStreamRef.current?.getTracks().forEach((t) => t.stop());
+        socket.disconnect();
+        navigate("/dashboard");
+      });
     };
 
     init();
+
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [joinToken]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      peerConnectionsRef.current.forEach((pc) => pc.close());
       socketRef.current?.disconnect();
     };
   }, []);
 
-  // Scroll chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
   const toggleMic = () => {
-    const audioTrack = localStreamRef.current?.getAudioTracks()[0];
-    if (audioTrack) {
-      audioTrack.enabled = !audioTrack.enabled;
-      setMicOn(audioTrack.enabled);
+    const track = localStreamRef.current?.getAudioTracks()[0];
+    if (track) {
+      track.enabled = !track.enabled;
+      setMicOn(track.enabled);
     }
   };
 
   const toggleCam = () => {
-    const videoTrack = localStreamRef.current?.getVideoTracks()[0];
-    if (videoTrack) {
-      videoTrack.enabled = !videoTrack.enabled;
-      setCamOn(videoTrack.enabled);
+    const track = localStreamRef.current?.getVideoTracks()[0];
+    if (track) {
+      track.enabled = !track.enabled;
+      setCamOn(track.enabled);
     }
   };
 
   const sendChat = () => {
     const msg = chatInput.trim();
     if (!msg || !socketRef.current) return;
-    socketRef.current.emit("chat-message", { content: msg });
+    socketRef.current.emit("send-message", { content: msg });
     setMessages((prev) => [
       ...prev,
-      { id: Math.random().toString(), sender: "You", content: msg, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) },
+      {
+        id: Math.random().toString(),
+        sender_id: "You",
+        content: msg,
+        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      },
     ]);
     setChatInput("");
   };
@@ -195,12 +346,13 @@ export default function Meeting() {
       setEnding(false);
     }
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    peerConnectionsRef.current.forEach((pc) => pc.close());
     socketRef.current?.disconnect();
     navigate("/dashboard");
   };
 
   const copyMeetingCode = () => {
-    navigator.clipboard.writeText(token);
+    navigator.clipboard.writeText(joinToken);
     toast({ title: "Meeting code copied!" });
   };
 
@@ -246,7 +398,7 @@ export default function Meeting() {
             onClick={copyMeetingCode}
             className="flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-300 transition-colors mt-0.5"
           >
-            <code className="font-mono truncate max-w-[160px]">{token}</code>
+            <code className="font-mono truncate max-w-[220px]">{joinToken}</code>
             <Copy className="w-3 h-3" />
           </button>
         </div>
@@ -263,9 +415,16 @@ export default function Meeting() {
 
       {/* Video Grid + Side Panel */}
       <div className="flex flex-1 overflow-hidden">
-        {/* Video Area */}
-        <div className="flex-1 p-4 relative">
-          <div className="w-full h-full grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="flex-1 p-4 overflow-y-auto">
+          <div
+            className={`w-full h-full grid gap-3 ${
+              peers.length === 0
+                ? "grid-cols-1 md:grid-cols-2"
+                : peers.length < 4
+                ? "grid-cols-2"
+                : "grid-cols-2 md:grid-cols-3"
+            }`}
+          >
             {/* Local Video */}
             <div className="relative bg-gray-800 rounded-2xl overflow-hidden aspect-video">
               <video
@@ -295,8 +454,8 @@ export default function Meeting() {
               )}
             </div>
 
-            {/* Empty participant slot */}
-            {participants.length === 0 && (
+            {/* Empty slot */}
+            {peers.length === 0 && (
               <div className="bg-gray-800/60 rounded-2xl aspect-video border-2 border-dashed border-gray-700 flex items-center justify-center">
                 <div className="text-center">
                   <Users className="w-8 h-8 text-gray-600 mx-auto mb-2" />
@@ -311,16 +470,9 @@ export default function Meeting() {
               </div>
             )}
 
-            {/* Other participants (placeholder tiles) */}
-            {participants.map((p) => (
-              <div key={p} className="bg-gray-800 rounded-2xl aspect-video flex items-center justify-center">
-                <div className="text-center">
-                  <div className="w-14 h-14 bg-indigo-600 rounded-full flex items-center justify-center text-white font-bold text-lg mx-auto">
-                    {p[0]?.toUpperCase() || "?"}
-                  </div>
-                  <p className="text-gray-400 text-xs mt-2">{p}</p>
-                </div>
-              </div>
+            {/* Remote peers */}
+            {peers.map((peer) => (
+              <RemoteVideo key={peer.socketId} peer={peer} />
             ))}
           </div>
         </div>
@@ -341,7 +493,9 @@ export default function Meeting() {
               {messages.map((m) => (
                 <div key={m.id}>
                   <div className="flex items-baseline gap-2 mb-0.5">
-                    <span className="text-xs font-medium text-blue-400">{m.sender}</span>
+                    <span className="text-xs font-medium text-blue-400 truncate max-w-[120px]">
+                      {m.sender_id === "You" ? "You" : m.sender_id.slice(0, 8) + "…"}
+                    </span>
                     <span className="text-xs text-gray-600">{m.time}</span>
                   </div>
                   <p className="text-gray-300 text-sm leading-relaxed">{m.content}</p>
@@ -371,7 +525,7 @@ export default function Meeting() {
           <div className="w-72 bg-gray-800 border-l border-gray-700 flex flex-col">
             <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700">
               <h3 className="text-white font-medium text-sm">
-                Participants ({participants.length + 1})
+                Participants ({peers.length + 1})
               </h3>
               <button onClick={() => setParticipantsOpen(false)} className="text-gray-400 hover:text-white">
                 <X className="w-4 h-4" />
@@ -387,12 +541,12 @@ export default function Meeting() {
                   {isHost && <p className="text-xs text-blue-400">Host</p>}
                 </div>
               </div>
-              {participants.map((p) => (
-                <div key={p} className="flex items-center gap-3 p-2 rounded-lg">
+              {peers.map((p) => (
+                <div key={p.socketId} className="flex items-center gap-3 p-2 rounded-lg">
                   <div className="w-8 h-8 bg-indigo-600 rounded-full flex items-center justify-center text-white text-xs font-bold">
-                    {p[0]?.toUpperCase() || "?"}
+                    {(p.userId[0] ?? "?").toUpperCase()}
                   </div>
-                  <p className="text-white text-sm">{p}</p>
+                  <p className="text-white text-sm truncate">{p.userId.slice(0, 16)}</p>
                 </div>
               ))}
             </div>
@@ -403,12 +557,10 @@ export default function Meeting() {
       {/* Controls */}
       <div className="bg-gray-900/95 border-t border-gray-800 py-4 px-6">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-4">
-          {/* Left - Time */}
           <div className="hidden sm:block text-sm text-gray-400 tabular-nums min-w-[60px]">
             <LiveClock />
           </div>
 
-          {/* Center Controls */}
           <div className="flex items-center gap-3">
             <ControlButton
               active={micOn}
@@ -433,20 +585,22 @@ export default function Meeting() {
               <span className="text-xs">Share</span>
             </button>
 
-            {/* Leave/End */}
             <button
               onClick={handleLeave}
               disabled={ending}
               className="flex flex-col items-center gap-1"
             >
-              <div className="w-12 h-12 bg-red-600 hover:bg-red-700 rounded-full flex items-center justify-center transition-colors disabled:opacity-50">
-                {ending ? <Loader2 className="w-5 h-5 text-white animate-spin" /> : <PhoneOff className="w-5 h-5 text-white" />}
+              <div className="w-12 h-12 bg-red-600 hover:bg-red-700 rounded-full flex items-center justify-center transition-colors">
+                {ending ? (
+                  <Loader2 className="w-5 h-5 text-white animate-spin" />
+                ) : (
+                  <PhoneOff className="w-5 h-5 text-white" />
+                )}
               </div>
               <span className="text-xs text-gray-400">{isHost ? "End" : "Leave"}</span>
             </button>
           </div>
 
-          {/* Right Controls */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => { setChatOpen(!chatOpen); setParticipantsOpen(false); }}
@@ -473,13 +627,45 @@ export default function Meeting() {
   );
 }
 
+function RemoteVideo({ peer }: { peer: RemotePeer }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    if (videoRef.current && peer.stream) {
+      videoRef.current.srcObject = peer.stream;
+    }
+  }, [peer.stream]);
+
+  return (
+    <div className="relative bg-gray-800 rounded-2xl overflow-hidden aspect-video">
+      {peer.stream ? (
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="text-center">
+            <div className="w-14 h-14 bg-indigo-600 rounded-full flex items-center justify-center text-white font-bold text-lg mx-auto">
+              {(peer.userId[0] ?? "?").toUpperCase()}
+            </div>
+            <p className="text-gray-400 text-xs mt-2">{peer.userId.slice(0, 16)}</p>
+          </div>
+        </div>
+      )}
+      <div className="absolute bottom-3 left-3">
+        <span className="text-xs text-white bg-black/50 px-2 py-0.5 rounded-full">
+          {peer.userId.slice(0, 8)}…
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function ControlButton({
-  active,
-  onClick,
-  activeIcon,
-  inactiveIcon,
-  label,
-  danger,
+  active, onClick, activeIcon, inactiveIcon, label, danger,
 }: {
   active: boolean;
   onClick: () => void;
@@ -489,10 +675,7 @@ function ControlButton({
   danger?: boolean;
 }) {
   return (
-    <button
-      onClick={onClick}
-      className="flex flex-col items-center gap-1 transition-colors"
-    >
+    <button onClick={onClick} className="flex flex-col items-center gap-1 transition-colors">
       <div
         className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
           danger

@@ -1,21 +1,12 @@
-import { getAuth } from "firebase/auth";
+import { getStoredToken } from "./token";
 
-const BASE_URL = import.meta.env.VITE_BACKEND_URL
-  ? `${import.meta.env.VITE_BACKEND_URL}/api/v1`
-  : "https://qztc3d9hpg.us-east-1.awsapprunner.com/api/v1";
+const BASE_URL = (import.meta.env.VITE_BACKEND_URL as string) ||
+  "https://nyfk9tpdmr.ap-northeast-1.awsapprunner.com";
 
-async function getToken(): Promise<string> {
-  const auth = getAuth();
-  const user = auth.currentUser;
-  if (!user) throw new Error("Not authenticated");
-  return user.getIdToken();
-}
+async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  if (!token) throw new Error("No auth token — please try again.");
 
-async function apiFetch<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const token = await getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
     headers: {
@@ -44,48 +35,32 @@ export interface Meeting {
   type: string;
   status: string;
   start_time: string;
-  end_time?: string;
-  max_participants: number;
+  end_time?: string | null;
+  max_participants?: number | null;
   join_token: string;
   host_id: string;
-  org_id?: string;
-  room_id?: string;
+  org_id: string;
   is_recording_enabled: boolean;
   created_at: string;
 }
 
-export interface IceServer {
-  urls: string | string[];
-  username?: string;
-  credential?: string;
-}
-
-export interface JoinMeetingResponse {
-  meeting: Meeting;
-  iceServers: IceServer[];
-}
-
 export interface CreateMeetingBody {
   title: string;
-  maxParticipants?: number;
+  type: string;
+  start_time: string;
+  max_participants?: number;
 }
 
 export const meetingApi = {
   create: (body: CreateMeetingBody) =>
     apiFetch<Meeting>("/meetings", {
       method: "POST",
-      body: JSON.stringify({ maxParticipants: 100, ...body }),
+      body: JSON.stringify(body),
     }),
-
-  join: (token: string) =>
-    apiFetch<JoinMeetingResponse>(`/meetings/join/${token}`),
 
   end: (id: string) =>
-    apiFetch<{ success: boolean }>(`/meetings/${id}/end`, {
-      method: "POST",
-    }),
+    apiFetch<Meeting>(`/meetings/${id}/end`, { method: "POST" }),
 
-  healthCheck: () =>
-    fetch(`${import.meta.env.VITE_BACKEND_URL ?? "https://qztc3d9hpg.us-east-1.awsapprunner.com"}/health`)
-      .then((r) => r.json() as Promise<{ status: string }>),
+  health: () =>
+    fetch(`${BASE_URL}/health`).then((r) => r.json() as Promise<{ status: string; timestamp: string }>),
 };
