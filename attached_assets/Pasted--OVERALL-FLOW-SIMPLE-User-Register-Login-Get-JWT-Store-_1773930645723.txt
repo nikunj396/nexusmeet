@@ -1,0 +1,156 @@
+🧠 OVERALL FLOW (SIMPLE)
+User → Register/Login → Get JWT → Store Token → Use Token → Access Protected APIs
+🧩 1. PAGES YOU NEED
+✔ Required screens
+
+/login
+
+/register
+
+/dashboard (protected)
+
+🔐 2. AUTH LOGIC (CORE IDEA)
+✅ On Register
+const res = await fetch("/auth/register", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email, password })
+});
+
+const data = await res.json();
+
+if (res.ok) {
+  localStorage.setItem("token", data.token);
+  window.location.href = "/dashboard";
+} else {
+  alert(data.error);
+}
+✅ On Login
+const res = await fetch("/auth/login", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email, password })
+});
+
+const data = await res.json();
+
+if (res.ok) {
+  localStorage.setItem("token", data.token);
+  window.location.href = "/dashboard";
+} else {
+  alert("Invalid credentials");
+}
+🛡️ 3. PROTECT ROUTES (VERY IMPORTANT)
+✅ Check token before opening dashboard
+const token = localStorage.getItem("token");
+
+if (!token) {
+  window.location.href = "/login";
+}
+✅ Optional (better): verify token with backend
+const res = await fetch("/health", {
+  headers: {
+    Authorization: "Bearer " + token
+  }
+});
+
+if (!res.ok) {
+  localStorage.removeItem("token");
+  window.location.href = "/login";
+}
+📡 4. CALLING PROTECTED APIs
+Example: Create meeting
+const token = localStorage.getItem("token");
+
+await fetch("/meetings", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer " + token
+  },
+  body: JSON.stringify({
+    title: "Test Meeting",
+    type: "video",
+    start_time: new Date().toISOString()
+  })
+});
+🔌 5. SOCKET.IO CONNECTION (IMPORTANT)
+Pass JWT to socket
+import { io } from "socket.io-client";
+
+const socket = io("https://your-backend-url", {
+  auth: {
+    token: localStorage.getItem("token")
+  }
+});
+Why?
+
+Because your backend has:
+
+socket.handshake.auth.token
+🎥 6. JOIN MEETING FLOW
+Step-by-step
+1. User clicks "Join Meeting"
+2. Frontend gets join_token
+3. Connect socket
+4. Emit join-meeting
+Code
+socket.emit("join-meeting", {
+  joinToken: meeting.join_token,
+  micState: true,
+  camState: true
+});
+🎯 7. LOGOUT
+localStorage.removeItem("token");
+window.location.href = "/login";
+🧠 8. ERROR HANDLING (IMPORTANT UX)
+Handle this properly:
+Error	Show
+Email already registered	"Please login instead"
+Invalid credentials	"Wrong email/password"
+401 Unauthorized	"Session expired"
+🔥 9. BEST PRACTICES (PRO LEVEL)
+✔ Use Axios interceptor (optional)
+axios.interceptors.request.use(config => {
+  const token = localStorage.getItem("token");
+  if (token) {
+    config.headers.Authorization = "Bearer " + token;
+  }
+  return config;
+});
+✔ Auto logout on 401
+if (res.status === 401) {
+  localStorage.removeItem("token");
+  window.location.href = "/login";
+}
+🚀 10. COMPLETE FLOW (FINAL)
+🔵 Register
+User → /auth/register → token → store → dashboard
+🟢 Login
+User → /auth/login → token → store → dashboard
+🟣 Use App
+Frontend → API (with token) → Backend verifies → response
+🔴 Logout
+Remove token → redirect login
+🧠 IMPORTANT CLARITY
+❓ Where is session stored?
+
+👉 Nowhere (stateless)
+
+❓ Who verifies user?
+
+👉 Backend via JWT
+
+❓ Who keeps login?
+
+👉 Frontend (localStorage)
+
+🔥 ONE-LINE SUMMARY
+
+👉 Frontend stores token, sends it with every request, backend verifies it
+
+🚀 NEXT LEVEL (if you want)
+
+I can help you build:
+
+🔐 refresh tokens (like Google login)

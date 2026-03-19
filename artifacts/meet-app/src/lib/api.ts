@@ -1,11 +1,12 @@
-import { getStoredToken } from "./token";
+import { getStoredToken, clearStoredToken } from "./token";
 
-const BASE_URL = (import.meta.env.VITE_BACKEND_URL as string) ||
+const BASE_URL =
+  (import.meta.env.VITE_BACKEND_URL as string) ||
   "https://nyfk9tpdmr.ap-northeast-1.awsapprunner.com";
 
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
-  if (!token) throw new Error("No auth token — please try again.");
+  if (!token) throw new Error("No auth token — please go back to the dashboard and try again.");
 
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
@@ -15,6 +16,13 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
       ...(options.headers || {}),
     },
   });
+
+  // Session expired → clear token and redirect to home
+  if (res.status === 401) {
+    clearStoredToken();
+    window.location.href = "/";
+    throw new Error("Session expired. Please sign in again.");
+  }
 
   if (!res.ok) {
     const body = await res.text();
@@ -62,5 +70,7 @@ export const meetingApi = {
     apiFetch<Meeting>(`/meetings/${id}/end`, { method: "POST" }),
 
   health: () =>
-    fetch(`${BASE_URL}/health`).then((r) => r.json() as Promise<{ status: string; timestamp: string }>),
+    fetch(`${BASE_URL}/health`).then(
+      (r) => r.json() as Promise<{ status: string; timestamp: string }>
+    ),
 };

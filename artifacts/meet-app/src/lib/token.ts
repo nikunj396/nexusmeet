@@ -16,32 +16,37 @@ export function clearStoredToken() {
   localStorage.removeItem(STORAGE_EMAIL_KEY);
 }
 
-function mapFirebaseProvider(providerId: string): BackendAuthProvider {
+export function mapFirebaseProvider(providerId: string): BackendAuthProvider {
   if (providerId === "google.com") return "google";
   if (providerId === "github.com") return "github";
   return "email";
 }
 
-export function detectAuthProvider(providerData: { providerId: string }[]): BackendAuthProvider {
-  const id = providerData?.[0]?.providerId ?? "password";
-  return mapFirebaseProvider(id);
+export function detectAuthProvider(
+  providerData: { providerId: string }[]
+): BackendAuthProvider {
+  return mapFirebaseProvider(providerData?.[0]?.providerId ?? "password");
 }
 
-async function backendLogin(email: string, password: string): Promise<string> {
+function saveToken(token: string, email: string) {
+  localStorage.setItem(STORAGE_KEY, token);
+  localStorage.setItem(STORAGE_EMAIL_KEY, email);
+}
+
+async function callLogin(email: string, password: string): Promise<string> {
   const res = await fetch(`${BACKEND_URL}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password }),
   });
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Login failed (${res.status})`);
+    throw new Error(data.error || `Login failed (${res.status})`);
   }
-  const data = await res.json();
   return data.token as string;
 }
 
-async function backendRegister(
+async function callRegister(
   email: string,
   password: string,
   authProvider: BackendAuthProvider
@@ -51,11 +56,10 @@ async function backendRegister(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password, auth_provider: authProvider }),
   });
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Register failed (${res.status})`);
+    throw new Error(data.error || `Register failed (${res.status})`);
   }
-  const data = await res.json();
   return data.token as string;
 }
 
@@ -66,21 +70,39 @@ export async function ensureBackendToken(
 ): Promise<string> {
   const existing = getStoredToken();
   const storedEmail = localStorage.getItem(STORAGE_EMAIL_KEY);
-
   if (existing && storedEmail === email) {
     return existing;
   }
 
   const password = firebaseUid;
 
-  let token: string;
+  // Step 1: Try login first (user may already exist)
   try {
-    token = await backendLogin(email, password);
+    const token = await callLogin(email, password);
+    saveToken(token, email);
+    return token;
   } catch {
-    token = await backendRegister(email, password, authProvider);
+    // Login failed — user may not be registered yet, fall through to register
   }
 
-  localStorage.setItem(STORAGE_KEY, token);
-  localStorage.setItem(STORAGE_EMAIL_KEY, email);
-  return token;
+  // Step 2: Try register (new user only)
+  try {
+    const token = await callRegister(email, password, authProvider);
+    saveToken(token, email);
+    return token;
+  } catch (regErr: any) {
+    const msg: string = regErr.message ?? "";
+    // Backend says email is already registered → login should have worked
+    // Show a clear message instead of the raw backend error
+    if (
+      msg.toLowerCase().includes("already registered") ||
+      msg.toLowerCase().includes("already exists") ||
+      msg.toLowerCase().includes("duplicate")
+    ) {
+      throw new Error(
+        "Account already exists but credentials didn't match. Please sign out and sign in again."
+      );
+    }
+    throw regErr;
+  }
 }

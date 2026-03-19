@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { meetingApi, Meeting } from "@/lib/api";
-import { ensureBackendToken, detectAuthProvider } from "@/lib/token";
+import { ensureBackendToken, detectAuthProvider, clearStoredToken } from "@/lib/token";
 import { useToast } from "@/hooks/use-toast";
 import {
   Video,
@@ -48,6 +48,7 @@ export default function Dashboard() {
     .toUpperCase();
 
   const handleLogout = async () => {
+    clearStoredToken();
     await logout();
     navigate("/");
   };
