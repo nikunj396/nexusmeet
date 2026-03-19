@@ -3,11 +3,13 @@ import { Button } from "@/components/ui/button";
 import { AuthDialog } from "@/components/auth/AuthDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { Video, Users, Shield, Zap, Globe, ChevronRight, LogOut, User } from "lucide-react";
+import { useLocation } from "wouter";
 
 export default function Home() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const { user, logout } = useAuth();
+  const [, navigate] = useLocation();
 
   const openSignIn = () => {
     setAuthMode("signin");
@@ -18,6 +20,12 @@ export default function Home() {
     setAuthMode("signup");
     setAuthOpen(true);
   };
+
+  const handleLogout = async () => {
+    await logout();
+  };
+
+  const displayName = user?.email?.split("@")[0] || "User";
 
   return (
     <div className="min-h-screen bg-white font-sans">
@@ -42,18 +50,22 @@ export default function Home() {
               <>
                 <div className="flex items-center gap-2 text-sm text-gray-700">
                   <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-                    {user.photoURL ? (
-                      <img src={user.photoURL} alt="avatar" className="w-8 h-8 rounded-full" />
-                    ) : (
-                      <User className="w-4 h-4 text-blue-600" />
-                    )}
+                    <User className="w-4 h-4 text-blue-600" />
                   </div>
-                  <span className="hidden sm:block font-medium truncate max-w-[140px]">{user.displayName || user.email}</span>
+                  <span className="hidden sm:block font-medium truncate max-w-[140px]">{displayName}</span>
                 </div>
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={logout}
+                  onClick={() => navigate("/dashboard")}
+                  className="text-gray-700 hover:text-gray-900"
+                >
+                  Dashboard
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleLogout}
                   className="text-gray-600 hover:text-red-600 hover:bg-red-50 gap-1"
                 >
                   <LogOut className="w-4 h-4" />
@@ -91,7 +103,7 @@ export default function Home() {
         <div className="relative max-w-4xl mx-auto px-6 text-center">
           <div className="inline-flex items-center gap-2 bg-blue-50 border border-blue-100 text-blue-700 text-sm font-medium px-4 py-1.5 rounded-full mb-6">
             <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse" />
-            Now with HD video & AI noise cancellation
+            Now with HD video &amp; AI noise cancellation
           </div>
 
           <h1 className="text-5xl sm:text-6xl font-extrabold text-gray-900 leading-tight tracking-tight">
@@ -108,10 +120,10 @@ export default function Home() {
               <Button
                 size="lg"
                 className="bg-blue-600 hover:bg-blue-700 text-white text-base font-semibold px-10 h-14 rounded-xl shadow-lg shadow-blue-200 transition-all hover:scale-105"
-                onClick={() => {}}
+                onClick={() => navigate("/dashboard")}
               >
                 <Video className="w-5 h-5 mr-2" />
-                Start a Meeting
+                Go to Dashboard
               </Button>
             ) : (
               <>
@@ -307,7 +319,7 @@ export default function Home() {
         open={authOpen}
         onOpenChange={setAuthOpen}
         defaultMode={authMode}
-        onSuccess={() => {}}
+        onSuccess={() => navigate("/dashboard")}
       />
     </div>
   );

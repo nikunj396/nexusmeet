@@ -1,0 +1,219 @@
+🧠 OVERALL FLOW
+User → Login/Register → Cookie (JWT)
+     → API (create meeting)
+     → Socket connect (auth via cookie)
+     → Join meeting
+     → WebRTC starts (peer-to-peer video)
+🔐 1. REGISTER FLOW (FIRST TIME USER)
+📤 Frontend sends
+POST /auth/register
+{
+  email,
+  password
+}
+⚙️ Backend does
+Step 1: Check user exists
+prisma.user.findUnique({ email })
+Step 2: Hash password
+bcrypt.hash(password)
+Step 3: Create organization (important)
+organization.create()
+
+👉 Every user gets a workspace
+
+Step 4: Create user
+user.create()
+Step 5: Generate JWT
+token = jwt.sign({ id: user.id })
+Step 6: Set cookie
+reply.setCookie("token", token)
+🍪 Final result
+
+Browser stores:
+
+token=JWT (httpOnly)
+
+👉 Cannot be accessed by JS
+👉 Auto-sent in every request
+
+🔁 2. LOGIN FLOW
+
+Same as register except:
+
+bcrypt.compare(password, hash)
+
+If correct:
+
+👉 New JWT created
+👉 Cookie overwritten
+
+🔐 3. AUTHENTICATION SYSTEM (VERY IMPORTANT)
+Every request automatically sends:
+Cookie: token=xyz
+Backend middleware:
+await request.jwtVerify()
+
+👉 Decodes token
+👉 Adds:
+
+request.user = { id: userId }
+✔ Result
+
+You now know who the user is in every API
+
+🧱 4. CREATE MEETING
+📤 Frontend
+POST /meetings
+Cookie: token
+⚙️ Backend
+Step 1: Verify user
+fastify.authenticate
+Step 2: Get user
+request.user.id
+Step 3: Validate org
+user.org_id must exist
+Step 4: Create meeting
+prisma.meeting.create({
+  join_token: UUID
+})
+📥 Response
+{
+  id: "meeting-id",
+  join_token: "uuid"
+}
+🧠 IMPORTANT
+
+👉 join_token = entry key for meeting
+👉 Not JWT
+👉 Just a room access key
+
+🔌 5. SOCKET CONNECTION
+📤 Frontend
+io("https://backend", {
+  withCredentials: true
+})
+🍪 Browser sends cookie
+Cookie: token=xyz
+⚙️ Backend socket middleware
+extract cookie → get token → verify → socket.data.userId
+✔ Result
+Socket is authenticated
+🎥 6. JOIN MEETING
+📤 Frontend
+socket.emit("join-meeting", {
+  joinToken,
+  micState,
+  camState
+})
+⚙️ Backend
+Step 1: Find meeting
+findUnique(join_token)
+Step 2: Join room
+socket.join(meeting.id)
+Step 3: Save participant
+meetingParticipant.create()
+Step 4: Store in Redis
+meeting:roomId:participants
+Step 5: Notify others
+socket.to(room).emit("user-joined")
+✔ Result
+
+User is inside meeting
+
+🎥 7. WEBRTC (CORE VIDEO SYSTEM)
+🔴 VERY IMPORTANT
+
+👉 Backend does NOT send video/audio
+
+Flow:
+User A → Backend
+socket.emit("webrtc-offer")
+Backend
+FORWARDS ONLY
+User B receives
+socket.on("webrtc-offer")
+
+Same for:
+
+answer
+
+ICE candidates
+
+🎯 Final result
+User A ↔ User B (direct connection)
+
+✔ Ultra low latency
+✔ No server load
+
+💬 8. CHAT SYSTEM
+📤 Frontend
+socket.emit("send-message", { content })
+⚙️ Backend
+save in DB → broadcast
+📥 All users
+socket.on("chat-message")
+🔄 9. DISCONNECT FLOW
+
+When user leaves:
+
+Backend:
+Redis: remove user
+DB: update leave_time
+Socket: notify others
+🔐 10. COOKIE ROLE (CRITICAL)
+JWT is used for:
+
+✔ API auth
+✔ Socket auth
+
+NOT used for:
+
+❌ Joining meeting
+❌ WebRTC
+
+🎯 CLEAR DIFFERENCE
+🔐 JWT
+WHO are you
+🎟️ join_token
+WHICH meeting to join
+⚡ 11. REDIS ROLE
+
+Used for:
+
+Active participants tracking
+
+Why?
+
+👉 Fast
+👉 Scales across multiple servers
+
+🚀 FINAL COMPLETE FLOW
+1. User registers → cookie stored
+2. User logs in → cookie refreshed
+3. User creates meeting → DB
+4. Frontend connects socket → cookie auth
+5. User joins meeting → DB + Redis + room
+6. Backend connects users logically
+7. WebRTC connects users physically
+8. Video/audio flows peer-to-peer
+9. Chat flows via backend
+🧠 FINAL UNDERSTANDING
+❓ Who authenticates?
+
+👉 Backend (JWT)
+
+❓ Who stores session?
+
+👉 Browser (cookie)
+
+❓ Who sends video?
+
+👉 WebRTC (browser ↔ browser)
+
+❓ What does backend do?
+
+👉 Coordination + signaling
+
+🔥 ONE LINE SUMMARY
+
+👉 Backend = controller, WebRTC = media engine, JWT = identity

@@ -6,7 +6,6 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { meetingApi, Meeting } from "@/lib/api";
-import { ensureBackendToken, detectAuthProvider, clearStoredToken } from "@/lib/token";
 import { useToast } from "@/hooks/use-toast";
 import {
   Video,
@@ -21,7 +20,6 @@ import {
   ChevronRight,
   Loader2,
   CheckCircle,
-  Shield,
 } from "lucide-react";
 
 export default function Dashboard() {
@@ -37,43 +35,18 @@ export default function Dashboard() {
   const [creating, setCreating] = useState(false);
   const [joining, setJoining] = useState(false);
   const [createdMeeting, setCreatedMeeting] = useState<Meeting | null>(null);
-  const [tokenReady, setTokenReady] = useState(false);
 
-  const displayName = user?.displayName || user?.email?.split("@")[0] || "User";
+  const displayName = user?.email?.split("@")[0] || "User";
   const initials = displayName
-    .split(" ")
+    .split(/[._-]/)
     .map((n: string) => n[0])
     .slice(0, 2)
     .join("")
     .toUpperCase();
 
   const handleLogout = async () => {
-    clearStoredToken();
     await logout();
     navigate("/");
-  };
-
-  async function prepareToken(): Promise<boolean> {
-    if (!user) return false;
-    try {
-      const authProvider = detectAuthProvider(user.providerData);
-      await ensureBackendToken(user.uid, user.email ?? "", authProvider);
-      setTokenReady(true);
-      return true;
-    } catch (err: any) {
-      toast({ title: "Auth error", description: err.message, variant: "destructive" });
-      return false;
-    }
-  }
-
-  const handleOpenCreate = async () => {
-    const ok = await prepareToken();
-    if (ok) setCreateOpen(true);
-  };
-
-  const handleOpenJoin = async () => {
-    const ok = await prepareToken();
-    if (ok) setJoinOpen(true);
   };
 
   const handleCreateMeeting = async () => {
@@ -105,13 +78,8 @@ export default function Dashboard() {
       return;
     }
     setJoining(true);
-    try {
-      setJoinOpen(false);
-      navigate(`/meeting/${token}`);
-    } catch (err: any) {
-      toast({ title: "Failed to join meeting", description: err.message, variant: "destructive" });
-      setJoining(false);
-    }
+    setJoinOpen(false);
+    navigate(`/meeting/${token}`);
   };
 
   const copyToken = (token: string) => {
@@ -133,10 +101,13 @@ export default function Dashboard() {
     setMaxParticipants(100);
   };
 
-  const handleInlineJoin = async () => {
-    const ok = await prepareToken();
-    if (!ok) return;
-    await handleJoinMeeting();
+  const handleInlineJoin = () => {
+    const token = joinToken.trim();
+    if (!token) {
+      toast({ title: "Please enter a meeting code", variant: "destructive" });
+      return;
+    }
+    navigate(`/meeting/${token}`);
   };
 
   return (
@@ -152,21 +123,12 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-3">
-            {tokenReady && (
-              <span className="flex items-center gap-1 text-xs text-green-600 bg-green-50 px-2 py-1 rounded-full">
-                <Shield className="w-3 h-3" /> Authenticated
-              </span>
-            )}
             <button className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors">
               <Settings className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2.5 pl-3 border-l border-gray-200">
-              <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-sm font-semibold overflow-hidden">
-                {user?.photoURL ? (
-                  <img src={user.photoURL} alt="avatar" className="w-8 h-8 object-cover" />
-                ) : (
-                  initials
-                )}
+              <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-sm font-semibold">
+                {initials || <User className="w-4 h-4" />}
               </div>
               <div className="hidden sm:block text-right">
                 <p className="text-sm font-medium text-gray-900 leading-none">{displayName}</p>
@@ -189,7 +151,7 @@ export default function Dashboard() {
       <main className="max-w-7xl mx-auto px-6 py-10">
         <div className="mb-10">
           <h1 className="text-3xl font-bold text-gray-900">
-            Good {getGreeting()}, {displayName.split(" ")[0]} 👋
+            Good {getGreeting()}, {displayName.split(/[._-]/)[0]} 👋
           </h1>
           <p className="text-gray-500 mt-1">Start a meeting or join one with a code.</p>
         </div>
@@ -198,7 +160,7 @@ export default function Dashboard() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 mb-12">
           {/* New Meeting */}
           <button
-            onClick={handleOpenCreate}
+            onClick={() => setCreateOpen(true)}
             className="group relative bg-blue-600 hover:bg-blue-700 text-white rounded-2xl p-6 text-left transition-all hover:scale-[1.02] hover:shadow-lg hover:shadow-blue-200"
           >
             <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center mb-4 group-hover:bg-white/30 transition-colors">
@@ -211,7 +173,7 @@ export default function Dashboard() {
 
           {/* Join Meeting */}
           <button
-            onClick={handleOpenJoin}
+            onClick={() => setJoinOpen(true)}
             className="group relative bg-white hover:bg-gray-50 border border-gray-200 hover:border-blue-200 text-gray-800 rounded-2xl p-6 text-left transition-all hover:scale-[1.02] hover:shadow-md"
           >
             <div className="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center mb-4 group-hover:bg-blue-100 transition-colors">

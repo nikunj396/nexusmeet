@@ -4,13 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/AuthContext";
 import { meetingApi } from "@/lib/api";
-import { getStoredToken } from "@/lib/token";
 import { useToast } from "@/hooks/use-toast";
 import { io, Socket } from "socket.io-client";
 import {
   Mic, MicOff, Video, VideoOff, PhoneOff,
   MessageSquare, Users, Copy, Send, Loader2,
-  X, ScreenShare, MoreVertical, CheckCircle,
+  X, MoreVertical, CheckCircle,
 } from "lucide-react";
 
 interface ChatMessage {
@@ -68,7 +67,7 @@ export default function Meeting() {
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
 
   const joinToken = params.token;
-  const displayName = user?.displayName || user?.email?.split("@")[0] || "Guest";
+  const displayName = user?.email?.split("@")[0] || "Guest";
 
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
@@ -147,13 +146,6 @@ export default function Meeting() {
   }, []);
 
   const joinMeeting = async () => {
-    const backendToken = getStoredToken();
-    if (!backendToken) {
-      setErrorMsg("No auth token found. Please go back to dashboard and try again.");
-      setStage("error");
-      return;
-    }
-
     setJoining(true);
 
     if (localVideoRef.current && localStreamRef.current) {
@@ -161,7 +153,7 @@ export default function Meeting() {
     }
 
     const socket = io(BACKEND_URL, {
-      auth: { token: backendToken },
+      withCredentials: true,
       transports: ["websocket", "polling"],
     });
     socketRef.current = socket;
@@ -239,6 +231,7 @@ export default function Meeting() {
     socket.on("meeting-ended", () => {
       toast({ title: "Meeting ended by the host." });
       cleanupAndLeave(false);
+      navigate("/dashboard");
     });
   };
 
@@ -246,11 +239,11 @@ export default function Meeting() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const cleanupAndLeave = useCallback((navigate_: boolean = true) => {
+  const cleanupAndLeave = useCallback((nav: boolean = true) => {
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     peerConnectionsRef.current.forEach((pc) => pc.close());
     socketRef.current?.disconnect();
-    if (navigate_) navigate("/dashboard");
+    if (nav) navigate("/dashboard");
   }, []);
 
   useEffect(() => () => cleanupAndLeave(false), []);
@@ -533,28 +526,18 @@ export default function Meeting() {
           <div className="flex items-center gap-3">
             <ControlBtn active={micOn} onClick={toggleMic} activeIcon={<Mic className="w-5 h-5" />} inactiveIcon={<MicOff className="w-5 h-5" />} label={micOn ? "Mute" : "Unmute"} danger={!micOn} />
             <ControlBtn active={camOn} onClick={toggleCam} activeIcon={<Video className="w-5 h-5" />} inactiveIcon={<VideoOff className="w-5 h-5" />} label={camOn ? "Stop Video" : "Start Video"} danger={!camOn} />
-            <button className="flex flex-col items-center gap-1 text-gray-400 hover:text-white transition-colors">
-              <div className="w-11 h-11 bg-gray-800 hover:bg-gray-700 rounded-full flex items-center justify-center transition-colors"><ScreenShare className="w-5 h-5" /></div>
-              <span className="text-xs">Share</span>
-            </button>
-            <button onClick={handleLeave} disabled={ending} className="flex flex-col items-center gap-1">
-              <div className="w-12 h-12 bg-red-600 hover:bg-red-700 rounded-full flex items-center justify-center transition-colors">
-                {ending ? <Loader2 className="w-5 h-5 text-white animate-spin" /> : <PhoneOff className="w-5 h-5 text-white" />}
-              </div>
-              <span className="text-xs text-gray-400">{isHost ? "End" : "Leave"}</span>
-            </button>
+            <ControlBtn active={chatOpen} onClick={() => { setChatOpen(!chatOpen); setParticipantsOpen(false); }} activeIcon={<MessageSquare className="w-5 h-5" />} inactiveIcon={<MessageSquare className="w-5 h-5" />} label="Chat" />
+            <ControlBtn active={participantsOpen} onClick={() => { setParticipantsOpen(!participantsOpen); setChatOpen(false); }} activeIcon={<Users className="w-5 h-5" />} inactiveIcon={<Users className="w-5 h-5" />} label="People" />
           </div>
 
-          <div className="flex items-center gap-2">
-            <button onClick={() => { setChatOpen(!chatOpen); setParticipantsOpen(false); }} className={`flex flex-col items-center gap-1 transition-colors ${chatOpen ? "text-blue-400" : "text-gray-400 hover:text-white"}`}>
-              <div className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${chatOpen ? "bg-blue-600" : "bg-gray-800 hover:bg-gray-700"}`}><MessageSquare className="w-4 h-4" /></div>
-              <span className="text-xs hidden sm:block">Chat</span>
-            </button>
-            <button onClick={() => { setParticipantsOpen(!participantsOpen); setChatOpen(false); }} className={`flex flex-col items-center gap-1 transition-colors ${participantsOpen ? "text-blue-400" : "text-gray-400 hover:text-white"}`}>
-              <div className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${participantsOpen ? "bg-blue-600" : "bg-gray-800 hover:bg-gray-700"}`}><Users className="w-4 h-4" /></div>
-              <span className="text-xs hidden sm:block">People</span>
-            </button>
-          </div>
+          <Button
+            onClick={handleLeave}
+            disabled={ending}
+            className="bg-red-600 hover:bg-red-700 text-white rounded-full h-12 px-6 gap-2 font-semibold"
+          >
+            {ending ? <Loader2 className="w-5 h-5 animate-spin" /> : <PhoneOff className="w-5 h-5" />}
+            <span className="hidden sm:block">{isHost ? "End" : "Leave"}</span>
+          </Button>
         </div>
       </div>
     </div>
@@ -563,50 +546,73 @@ export default function Meeting() {
 
 function RemoteVideo({ peer }: { peer: RemotePeer }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+
   useEffect(() => {
-    if (videoRef.current && peer.stream) videoRef.current.srcObject = peer.stream;
+    if (videoRef.current && peer.stream) {
+      videoRef.current.srcObject = peer.stream;
+    }
   }, [peer.stream]);
+
   return (
     <div className="relative bg-gray-800 rounded-2xl overflow-hidden aspect-video">
-      {peer.stream ? (
-        <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />
-      ) : (
+      <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />
+      {!peer.stream && (
         <div className="absolute inset-0 flex items-center justify-center">
-          <div className="text-center">
-            <div className="w-14 h-14 bg-indigo-600 rounded-full flex items-center justify-center text-white font-bold text-lg mx-auto">
-              {(peer.userId[0] ?? "?").toUpperCase()}
-            </div>
-            <p className="text-gray-400 text-xs mt-2">{peer.userId.slice(0, 16)}</p>
+          <div className="w-16 h-16 bg-indigo-600 rounded-full flex items-center justify-center text-white font-bold text-xl">
+            {(peer.userId[0] ?? "?").toUpperCase()}
           </div>
         </div>
       )}
       <div className="absolute bottom-3 left-3">
-        <span className="text-xs text-white bg-black/50 px-2 py-0.5 rounded-full">{peer.userId.slice(0, 8)}…</span>
+        <span className="text-xs text-white bg-black/50 px-2 py-0.5 rounded-full truncate max-w-[120px] block">
+          {peer.userId.slice(0, 16)}
+        </span>
       </div>
     </div>
   );
 }
 
-function ControlBtn({ active, onClick, activeIcon, inactiveIcon, label, danger }: {
-  active: boolean; onClick: () => void;
-  activeIcon: React.ReactNode; inactiveIcon: React.ReactNode;
-  label: string; danger?: boolean;
+function ControlBtn({
+  active,
+  onClick,
+  activeIcon,
+  inactiveIcon,
+  label,
+  danger = false,
+}: {
+  active: boolean;
+  onClick: () => void;
+  activeIcon: React.ReactNode;
+  inactiveIcon: React.ReactNode;
+  label: string;
+  danger?: boolean;
 }) {
   return (
-    <button onClick={onClick} className="flex flex-col items-center gap-1 transition-colors">
-      <div className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${danger ? "bg-red-600/20 text-red-400 hover:bg-red-600/30" : "bg-gray-800 text-white hover:bg-gray-700"}`}>
+    <button
+      onClick={onClick}
+      className={`flex flex-col items-center gap-1 group`}
+    >
+      <div
+        className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+          danger
+            ? "bg-red-600 text-white hover:bg-red-700"
+            : active
+            ? "bg-gray-700 text-white hover:bg-gray-600"
+            : "bg-gray-700 text-white hover:bg-gray-600"
+        }`}
+      >
         {active ? activeIcon : inactiveIcon}
       </div>
-      <span className="text-xs text-gray-400 hidden sm:block">{label}</span>
+      <span className="text-xs text-gray-400 group-hover:text-gray-200 transition-colors hidden sm:block">{label}</span>
     </button>
   );
 }
 
 function LiveClock() {
-  const [time, setTime] = useState(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  const [time, setTime] = useState(() => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   useEffect(() => {
-    const id = setInterval(() => setTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), 1000);
+    const id = setInterval(() => setTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), 10000);
     return () => clearInterval(id);
   }, []);
-  return <span>{time}</span>;
+  return <>{time}</>;
 }
