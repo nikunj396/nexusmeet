@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { meetingApi, Meeting } from "@/lib/api";
-import { ensureBackendToken } from "@/lib/token";
+import { ensureBackendToken, detectAuthProvider } from "@/lib/token";
 import { useToast } from "@/hooks/use-toast";
 import {
   Video,
@@ -55,7 +55,8 @@ export default function Dashboard() {
   async function prepareToken(): Promise<boolean> {
     if (!user) return false;
     try {
-      await ensureBackendToken(user.uid, user.email ?? "");
+      const authProvider = detectAuthProvider(user.providerData);
+      await ensureBackendToken(user.uid, user.email ?? "", authProvider);
       setTokenReady(true);
       return true;
     } catch (err: any) {

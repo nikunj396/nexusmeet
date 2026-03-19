@@ -1,3 +1,5 @@
+export type BackendAuthProvider = "email" | "google" | "github";
+
 const STORAGE_KEY = "meet_auth_token";
 const STORAGE_EMAIL_KEY = "meet_auth_email";
 
@@ -14,6 +16,17 @@ export function clearStoredToken() {
   localStorage.removeItem(STORAGE_EMAIL_KEY);
 }
 
+function mapFirebaseProvider(providerId: string): BackendAuthProvider {
+  if (providerId === "google.com") return "google";
+  if (providerId === "github.com") return "github";
+  return "email";
+}
+
+export function detectAuthProvider(providerData: { providerId: string }[]): BackendAuthProvider {
+  const id = providerData?.[0]?.providerId ?? "password";
+  return mapFirebaseProvider(id);
+}
+
 async function backendLogin(email: string, password: string): Promise<string> {
   const res = await fetch(`${BACKEND_URL}/auth/login`, {
     method: "POST",
@@ -22,21 +35,25 @@ async function backendLogin(email: string, password: string): Promise<string> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Login failed: ${res.status}`);
+    throw new Error(body.error || `Login failed (${res.status})`);
   }
   const data = await res.json();
   return data.token as string;
 }
 
-async function backendRegister(email: string, password: string): Promise<string> {
+async function backendRegister(
+  email: string,
+  password: string,
+  authProvider: BackendAuthProvider
+): Promise<string> {
   const res = await fetch(`${BACKEND_URL}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, auth_provider: authProvider }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Register failed: ${res.status}`);
+    throw new Error(body.error || `Register failed (${res.status})`);
   }
   const data = await res.json();
   return data.token as string;
@@ -44,7 +61,8 @@ async function backendRegister(email: string, password: string): Promise<string>
 
 export async function ensureBackendToken(
   firebaseUid: string,
-  email: string
+  email: string,
+  authProvider: BackendAuthProvider
 ): Promise<string> {
   const existing = getStoredToken();
   const storedEmail = localStorage.getItem(STORAGE_EMAIL_KEY);
@@ -59,7 +77,7 @@ export async function ensureBackendToken(
   try {
     token = await backendLogin(email, password);
   } catch {
-    token = await backendRegister(email, password);
+    token = await backendRegister(email, password, authProvider);
   }
 
   localStorage.setItem(STORAGE_KEY, token);
