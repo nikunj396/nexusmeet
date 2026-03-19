@@ -1,0 +1,604 @@
+// src/server.ts
+import 'dotenv/config';
+import Fastify, { FastifyReply, FastifyRequest } from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
+import cookie from '@fastify/cookie';
+import { PrismaClient, Prisma } from '@prisma/client';
+import { Server as SocketIOServer } from 'socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import Redis from 'ioredis';
+import pino from 'pino';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+  }
+
+  interface FastifyRequest {
+    user?: { id: string };
+  }
+}
+
+type JwtPayload = { id: string };
+
+const isProduction = process.env.NODE_ENV === 'production';
+const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+const prisma = new PrismaClient();
+
+const allowedOrigins = Array.from(
+  new Set(
+    [
+      process.env.FRONTEND_ORIGIN,
+      'http://localhost:3000',
+      'http://localhost:5173',
+      'https://meeting-hub--nikunjagarwal9.replit.app',
+    ].filter((v): v is string => Boolean(v))
+  )
+);
+
+const fastify = Fastify({
+  logger: false,
+  trustProxy: true,
+});
+
+fastify.register(cookie);
+
+fastify.register(cors, {
+  origin: allowedOrigins,
+  credentials: true,
+});
+
+fastify.register(helmet, {
+  contentSecurityPolicy: false,
+});
+
+fastify.register(jwt, {
+  secret: process.env.JWT_SECRET || 'super-secret-fallback-do-not-use',
+});
+
+fastify.register(rateLimit, {
+  max: 100,
+  timeWindow: '1 minute',
+});
+
+function buildCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: (isProduction ? 'none' : 'lax') as 'none' | 'lax',
+    path: '/',
+  };
+}
+
+function getCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+
+  const match = cookieHeader
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`));
+
+  if (!match) return null;
+
+  return decodeURIComponent(match.slice(name.length + 1));
+}
+
+function getBearerToken(authHeader: string | undefined): string | null {
+  if (!authHeader) return null;
+  if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token || null;
+}
+
+async function initRedis() {
+  const url = process.env.REDIS_URL;
+
+  if (!url) {
+    logger.warn('REDIS_URL is not set. Redis adapter and presence tracking are disabled.');
+    return {
+      pubClient: null as Redis | null,
+      subClient: null as Redis | null,
+      stateClient: null as Redis | null,
+    };
+  }
+
+  try {
+    const pubClient = new Redis(url);
+    const subClient = new Redis(url);
+    const stateClient = new Redis(url);
+
+    pubClient.on('error', (err) => logger.warn({ err }, 'Redis pub client error'));
+    subClient.on('error', (err) => logger.warn({ err }, 'Redis sub client error'));
+    stateClient.on('error', (err) => logger.warn({ err }, 'Redis state client error'));
+
+    await Promise.all([pubClient.ping(), subClient.ping(), stateClient.ping()]);
+    logger.info('Redis connected');
+
+    return { pubClient, subClient, stateClient };
+  } catch (error) {
+    logger.warn({ error }, 'Redis unavailable. Continuing without Redis adapter.');
+    return {
+      pubClient: null as Redis | null,
+      subClient: null as Redis | null,
+      stateClient: null as Redis | null,
+    };
+  }
+}
+
+let pubClient: Redis | null = null;
+let subClient: Redis | null = null;
+let stateClient: Redis | null = null;
+
+fastify.decorate('authenticate', async (request: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const cookieToken = request.cookies?.token;
+    const headerToken = getBearerToken(request.headers.authorization);
+    const token = cookieToken || headerToken;
+
+    if (!token) {
+      return reply.code(401).send({ error: 'Unauthorized' });
+    }
+
+    const decoded = fastify.jwt.verify<JwtPayload>(token);
+    request.user = { id: decoded.id };
+  } catch {
+    return reply.code(401).send({ error: 'Unauthorized' });
+  }
+});
+
+const io = new SocketIOServer(fastify.server, {
+  cors: {
+    origin: allowedOrigins,
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
+});
+
+function getSocketToken(socket: any): string | null {
+  const cookieHeader = socket.handshake.headers?.cookie;
+  return getCookieValue(cookieHeader, 'token');
+}
+
+function canUseRedis() {
+  return Boolean(pubClient && subClient && stateClient);
+}
+
+async function redisSAdd(key: string, member: string) {
+  if (!stateClient) return;
+  await stateClient.sadd(key, member);
+}
+
+async function redisSRem(key: string, member: string) {
+  if (!stateClient) return;
+  await stateClient.srem(key, member);
+}
+
+io.use(async (socket, next) => {
+  try {
+    const token = getSocketToken(socket);
+
+    if (!token) {
+      return next(new Error('Could not sign in to the meeting server. Please sign out and sign in again.'));
+    }
+
+    const decoded = fastify.jwt.verify<JwtPayload>(token);
+    socket.data.userId = decoded.id;
+
+    return next();
+  } catch {
+    return next(new Error('Could not sign in to the meeting server. Please sign out and sign in again.'));
+  }
+});
+
+const registerSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(6),
+  org_id: z.string().uuid().optional(),
+});
+
+const loginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+const createMeetingSchema = z.object({
+  title: z.string().min(1),
+  type: z.string().min(1),
+  start_time: z.string().datetime(),
+  max_participants: z.number().int().positive().optional(),
+});
+
+const joinMeetingSchema = z.object({
+  joinToken: z.string().uuid(),
+  micState: z.boolean().optional().default(false),
+  camState: z.boolean().optional().default(false),
+});
+
+const sendMessageSchema = z.object({
+  content: z.string().min(1).max(5000),
+});
+
+const peerSignalSchema = z.object({
+  targetSocketId: z.string().min(1),
+});
+
+io.on('connection', (socket) => {
+  logger.info(`Socket connected: ${socket.id} (User: ${socket.data.userId})`);
+
+  socket.on('join-meeting', async (payload) => {
+    try {
+      const { joinToken, micState, camState } = joinMeetingSchema.parse(payload);
+
+      const meeting = await prisma.meeting.findUnique({
+        where: { join_token: joinToken },
+      });
+
+      if (!meeting || meeting.status === 'ended') {
+        throw new Error('Meeting unavailable');
+      }
+
+      const participant = await prisma.meetingParticipant.create({
+        data: {
+          meeting_id: meeting.id,
+          user_id: socket.data.userId,
+          mic_state: micState,
+          cam_state: camState,
+        },
+      });
+
+      socket.join(meeting.id);
+      socket.data.roomId = meeting.id;
+      socket.data.participantId = participant.id;
+
+      await redisSAdd(`meeting:${meeting.id}:participants`, socket.data.userId);
+
+      socket.to(meeting.id).emit('user-joined', {
+        userId: socket.data.userId,
+        socketId: socket.id,
+      });
+
+      logger.info(`User ${socket.data.userId} joined meeting ${meeting.id}`);
+    } catch (error) {
+      logger.error({ error }, 'Failed to join meeting');
+      socket.emit('meeting-error', { message: 'Failed to join meeting' });
+    }
+  });
+
+  socket.on('webrtc-offer', (payload) => {
+    try {
+      const { targetSocketId } = peerSignalSchema.parse(payload);
+      const offer = (payload as any).offer;
+
+      socket.to(targetSocketId).emit('webrtc-offer', {
+        senderSocketId: socket.id,
+        offer,
+      });
+    } catch {
+      // ignore invalid payload
+    }
+  });
+
+  socket.on('webrtc-answer', (payload) => {
+    try {
+      const { targetSocketId } = peerSignalSchema.parse(payload);
+      const answer = (payload as any).answer;
+
+      socket.to(targetSocketId).emit('webrtc-answer', {
+        senderSocketId: socket.id,
+        answer,
+      });
+    } catch {
+      // ignore invalid payload
+    }
+  });
+
+  socket.on('webrtc-ice-candidate', (payload) => {
+    try {
+      const { targetSocketId } = peerSignalSchema.parse(payload);
+      const candidate = (payload as any).candidate;
+
+      socket.to(targetSocketId).emit('webrtc-ice-candidate', {
+        senderSocketId: socket.id,
+        candidate,
+      });
+    } catch {
+      // ignore invalid payload
+    }
+  });
+
+  socket.on('send-message', async (payload) => {
+    try {
+      const { content } = sendMessageSchema.parse(payload);
+      const roomId = socket.data.roomId;
+
+      if (!roomId) return;
+
+      const message = await prisma.chatMessage.create({
+        data: {
+          meeting_id: roomId,
+          sender_id: socket.data.userId,
+          content,
+        },
+      });
+
+      io.to(roomId).emit('chat-message', message);
+    } catch (error) {
+      logger.error({ error }, 'Failed to send message');
+    }
+  });
+
+  socket.on('disconnect', async () => {
+    try {
+      const roomId = socket.data.roomId;
+      const userId = socket.data.userId;
+
+      if (roomId && userId) {
+        await redisSRem(`meeting:${roomId}:participants`, userId);
+
+        socket.to(roomId).emit('user-left', {
+          userId,
+          socketId: socket.id,
+        });
+
+        await prisma.meetingParticipant.updateMany({
+          where: {
+            meeting_id: roomId,
+            user_id: userId,
+            leave_time: null,
+          },
+          data: {
+            leave_time: new Date(),
+          },
+        });
+      }
+
+      logger.info(`Socket disconnected: ${socket.id}`);
+    } catch (error) {
+      logger.error({ error }, 'Disconnect cleanup failed');
+    }
+  });
+});
+
+fastify.post('/auth/register', async (request, reply) => {
+  const { email, password, org_id } = registerSchema.parse(request.body);
+
+  const existingUser = await prisma.user.findUnique({
+    where: { email },
+  });
+
+  if (existingUser) {
+    return reply.status(400).send({
+      error: 'Email already registered',
+    });
+  }
+
+  const password_hash = await bcrypt.hash(password, 10);
+
+  let finalOrgId = org_id;
+  if (!finalOrgId) {
+    const org = await prisma.organization.create({
+      data: { name: 'Personal Workspace' },
+    });
+    finalOrgId = org.id;
+  }
+
+  try {
+    const user = await prisma.user.create({
+      data: {
+        email,
+        password_hash,
+        org_id: finalOrgId,
+      },
+    });
+
+    const token = fastify.jwt.sign({ id: user.id });
+
+    return reply
+      .code(201)
+      .setCookie('token', token, buildCookieOptions())
+      .send({
+        user: {
+          id: user.id,
+          email: user.email,
+        },
+      });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return reply.status(400).send({
+        error: 'Email already registered',
+      });
+    }
+
+    throw error;
+  }
+});
+
+fastify.post('/auth/login', async (request, reply) => {
+  const { email, password } = loginSchema.parse(request.body);
+
+  const user = await prisma.user.findUnique({
+    where: { email },
+  });
+
+  if (!user || !user.password_hash) {
+    return reply.code(401).send({ error: 'Invalid credentials' });
+  }
+
+  const isValid = await bcrypt.compare(password, user.password_hash);
+
+  if (!isValid) {
+    return reply.code(401).send({ error: 'Invalid credentials' });
+  }
+
+  const token = fastify.jwt.sign({ id: user.id });
+
+  return reply
+    .code(200)
+    .setCookie('token', token, buildCookieOptions())
+    .send({
+      user: {
+        id: user.id,
+        email: user.email,
+      },
+    });
+});
+
+fastify.get('/auth/me', { preValidation: [fastify.authenticate] }, async (request) => {
+  const user = request.user as { id: string };
+
+  const dbUser = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: {
+      id: true,
+      email: true,
+      org_id: true,
+      role: true,
+      is_verified: true,
+      created_at: true,
+    },
+  });
+
+  return {
+    user: dbUser,
+  };
+});
+
+fastify.post('/auth/logout', async (_request, reply) => {
+  return reply
+    .code(200)
+    .clearCookie('token', {
+      path: '/',
+    })
+    .send({ ok: true });
+});
+
+fastify.post('/meetings', { preValidation: [fastify.authenticate] }, async (request, reply) => {
+  const user = request.user as { id: string };
+  const data = createMeetingSchema.parse(request.body);
+
+  const host = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { id: true, org_id: true },
+  });
+
+  if (!host || !host.org_id) {
+    return reply.code(400).send({ error: 'User must belong to an organization' });
+  }
+
+  const meeting = await prisma.meeting.create({
+    data: {
+      title: data.title,
+      type: data.type,
+      start_time: new Date(data.start_time),
+      max_participants: data.max_participants,
+      host_id: user.id,
+      org_id: host.org_id,
+    },
+  });
+
+  return meeting;
+});
+
+fastify.post('/meetings/:id/end', { preValidation: [fastify.authenticate] }, async (request, reply) => {
+  const user = request.user as { id: string };
+  const { id } = request.params as { id: string };
+
+  const meeting = await prisma.meeting.findUnique({
+    where: { id },
+  });
+
+  if (!meeting) {
+    return reply.code(404).send({ error: 'Meeting not found' });
+  }
+
+  if (meeting.host_id !== user.id) {
+    return reply.code(403).send({ error: 'Only host can end meeting' });
+  }
+
+  const updated = await prisma.meeting.update({
+    where: { id },
+    data: {
+      status: 'ended',
+      end_time: new Date(),
+    },
+  });
+
+  io.to(id).emit('meeting-ended');
+  io.in(id).disconnectSockets();
+
+  return updated;
+});
+
+fastify.get('/health', async () => ({
+  status: 'ok',
+  timestamp: new Date().toISOString(),
+  redis: canUseRedis(),
+}));
+
+fastify.setErrorHandler((error, _request, reply) => {
+  if (error instanceof z.ZodError) {
+    return reply.code(400).send({
+      error: 'Validation Error',
+      details: error.errors,
+    });
+  }
+
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+    return reply.code(400).send({
+      error: 'Duplicate value',
+      details: error.meta?.target ?? null,
+    });
+  }
+
+  logger.error({ error }, 'Unhandled server error');
+
+  return reply.code(500).send({
+    error: 'Internal Server Error',
+  });
+});
+
+async function start() {
+  try {
+    const redis = await initRedis();
+    pubClient = redis.pubClient;
+    subClient = redis.subClient;
+    stateClient = redis.stateClient;
+
+    if (pubClient && subClient) {
+      io.adapter(createAdapter(pubClient, subClient));
+    }
+
+    const port = parseInt(process.env.PORT || '8080', 10);
+    await fastify.listen({ port, host: '0.0.0.0' });
+
+    logger.info(`🚀 Server running on http://0.0.0.0:${port}`);
+  } catch (error) {
+    logger.error({ error }, 'Startup failed');
+    process.exit(1);
+  }
+}
+
+async function shutdown() {
+  try {
+    logger.info('Shutting down gracefully...');
+    io.close();
+    await fastify.close();
+    await prisma.$disconnect();
+
+    if (pubClient) await pubClient.quit().catch(() => undefined);
+    if (subClient) await subClient.quit().catch(() => undefined);
+    if (stateClient) await stateClient.quit().catch(() => undefined);
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+void start();
