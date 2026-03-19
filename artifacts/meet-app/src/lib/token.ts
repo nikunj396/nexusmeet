@@ -1,21 +1,9 @@
-import { SignJWT, jwtVerify } from "jose";
-
 const STORAGE_KEY = "meet_auth_token";
-const JWT_SECRET = import.meta.env.VITE_JWT_SECRET as string;
+const STORAGE_EMAIL_KEY = "meet_auth_email";
 
-function getSecretKey() {
-  return new TextEncoder().encode(JWT_SECRET);
-}
-
-export async function createBackendToken(userId: string, email: string): Promise<string> {
-  const token = await new SignJWT({ id: userId, email })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime("7d")
-    .sign(getSecretKey());
-  localStorage.setItem(STORAGE_KEY, token);
-  return token;
-}
+const BACKEND_URL =
+  (import.meta.env.VITE_BACKEND_URL as string) ||
+  "https://nyfk9tpdmr.ap-northeast-1.awsapprunner.com";
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(STORAGE_KEY);
@@ -23,17 +11,58 @@ export function getStoredToken(): string | null {
 
 export function clearStoredToken() {
   localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(STORAGE_EMAIL_KEY);
 }
 
-export async function ensureBackendToken(userId: string, email: string): Promise<string> {
-  const existing = getStoredToken();
-  if (existing) {
-    try {
-      await jwtVerify(existing, getSecretKey());
-      return existing;
-    } catch {
-      // expired or invalid — regenerate
-    }
+async function backendLogin(email: string, password: string): Promise<string> {
+  const res = await fetch(`${BACKEND_URL}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Login failed: ${res.status}`);
   }
-  return createBackendToken(userId, email);
+  const data = await res.json();
+  return data.token as string;
+}
+
+async function backendRegister(email: string, password: string): Promise<string> {
+  const res = await fetch(`${BACKEND_URL}/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Register failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return data.token as string;
+}
+
+export async function ensureBackendToken(
+  firebaseUid: string,
+  email: string
+): Promise<string> {
+  const existing = getStoredToken();
+  const storedEmail = localStorage.getItem(STORAGE_EMAIL_KEY);
+
+  if (existing && storedEmail === email) {
+    return existing;
+  }
+
+  const password = firebaseUid;
+
+  let token: string;
+  try {
+    token = await backendLogin(email, password);
+  } catch {
+    token = await backendRegister(email, password);
+  }
+
+  localStorage.setItem(STORAGE_KEY, token);
+  localStorage.setItem(STORAGE_EMAIL_KEY, email);
+  return token;
 }
