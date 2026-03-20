@@ -39,22 +39,21 @@ async function callLogin(email: string, password: string): Promise<void> {
 async function callRegister(
   email: string,
   password: string,
-  authProvider: BackendAuthProvider
 ): Promise<void> {
   const res = await fetch(`${BACKEND_URL}/auth/register`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password, auth_provider: authProvider }),
+    body: JSON.stringify({ email, password }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Register failed (${res.status})`);
 }
 
-export async function ensureBackendSession(
+export async function ensureBackendToken(
   _firebaseUid: string,
   email: string,
-  authProvider: BackendAuthProvider
+  _authProvider: BackendAuthProvider
 ): Promise<void> {
   const password = await derivePassword(email);
 
@@ -62,11 +61,11 @@ export async function ensureBackendSession(
     await callLogin(email, password);
     return;
   } catch {
-    // User may not be registered yet
+    // User may not be registered yet — try to register
   }
 
   try {
-    await callRegister(email, password, authProvider);
+    await callRegister(email, password);
   } catch (err: any) {
     const msg = (err.message ?? "").toLowerCase();
     if (
@@ -74,17 +73,14 @@ export async function ensureBackendSession(
       msg.includes("already exists") ||
       msg.includes("duplicate")
     ) {
-      // Registered with same derived password → login should have worked
-      // Retry login one final time
-      try {
-        await callLogin(email, password);
-      } catch {
-        throw new Error(
-          "Could not authenticate with the meeting server. Please sign out and sign in again."
-        );
-      }
+      // Race condition: registered but login failed — retry login once
+      await callLogin(email, password);
     } else {
       throw err;
     }
   }
+}
+
+export function clearStoredToken(): void {
+  // Auth is cookie-based (httpOnly); nothing to clear on the client
 }

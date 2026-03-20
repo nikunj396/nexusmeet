@@ -21,12 +21,6 @@ export default function Home() {
     setAuthOpen(true);
   };
 
-  const handleLogout = async () => {
-    await logout();
-  };
-
-  const displayName = user?.email?.split("@")[0] || "User";
-
   return (
     <div className="min-h-screen bg-white font-sans">
       {/* Nav */}
@@ -49,10 +43,14 @@ export default function Home() {
             {user ? (
               <>
                 <div className="flex items-center gap-2 text-sm text-gray-700">
-                  <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-                    <User className="w-4 h-4 text-blue-600" />
+                  <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center overflow-hidden">
+                    {user.photoURL ? (
+                      <img src={user.photoURL} alt="avatar" className="w-8 h-8 rounded-full" />
+                    ) : (
+                      <User className="w-4 h-4 text-blue-600" />
+                    )}
                   </div>
-                  <span className="hidden sm:block font-medium truncate max-w-[140px]">{displayName}</span>
+                  <span className="hidden sm:block font-medium truncate max-w-[140px]">{user.displayName || user.email}</span>
                 </div>
                 <Button
                   variant="ghost"
@@ -65,7 +63,7 @@ export default function Home() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={handleLogout}
+                  onClick={logout}
                   className="text-gray-600 hover:text-red-600 hover:bg-red-50 gap-1"
                 >
                   <LogOut className="w-4 h-4" />
@@ -164,7 +162,7 @@ export default function Home() {
               {["Alex", "Sam", "Jordan", "Taylor"].map((name, i) => (
                 <div
                   key={name}
-                  className="relative rounded-lg overflow-hidden bg-gradient-to-br"
+                  className="relative rounded-lg overflow-hidden"
                   style={{ background: ["#1e3a5f", "#1a4a2e", "#3d1f5c", "#4a2a0e"][i] }}
                 >
                   <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -207,50 +205,15 @@ export default function Home() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
             {[
-              {
-                icon: <Video className="w-6 h-6 text-blue-600" />,
-                title: "HD Video Conferencing",
-                desc: "Crystal-clear 1080p video calls with up to 500 participants and automatic quality adjustment.",
-                bg: "bg-blue-50",
-              },
-              {
-                icon: <Shield className="w-6 h-6 text-green-600" />,
-                title: "Enterprise Security",
-                desc: "End-to-end encryption, waiting rooms, and advanced admin controls to keep meetings safe.",
-                bg: "bg-green-50",
-              },
-              {
-                icon: <Zap className="w-6 h-6 text-yellow-600" />,
-                title: "AI-Powered Features",
-                desc: "Smart noise cancellation, auto-transcription, and real-time translation in 50+ languages.",
-                bg: "bg-yellow-50",
-              },
-              {
-                icon: <Users className="w-6 h-6 text-purple-600" />,
-                title: "Team Collaboration",
-                desc: "Breakout rooms, collaborative whiteboards, polls, and Q&A for engaging meetings.",
-                bg: "bg-purple-50",
-              },
-              {
-                icon: <Globe className="w-6 h-6 text-red-600" />,
-                title: "Works Everywhere",
-                desc: "Browser-based with native apps for iOS, Android, Mac, and Windows — no installs required.",
-                bg: "bg-red-50",
-              },
-              {
-                icon: <Video className="w-6 h-6 text-indigo-600" />,
-                title: "Meeting Recording",
-                desc: "Record and share meetings with auto-generated transcripts and highlights.",
-                bg: "bg-indigo-50",
-              },
+              { icon: <Video className="w-6 h-6 text-blue-600" />, title: "HD Video Conferencing", desc: "Crystal-clear 1080p video calls with up to 500 participants and automatic quality adjustment.", bg: "bg-blue-50" },
+              { icon: <Shield className="w-6 h-6 text-green-600" />, title: "Enterprise Security", desc: "End-to-end encryption, waiting rooms, and advanced admin controls to keep meetings safe.", bg: "bg-green-50" },
+              { icon: <Zap className="w-6 h-6 text-yellow-600" />, title: "AI-Powered Features", desc: "Smart noise cancellation, auto-transcription, and real-time translation in 50+ languages.", bg: "bg-yellow-50" },
+              { icon: <Users className="w-6 h-6 text-purple-600" />, title: "Team Collaboration", desc: "Breakout rooms, collaborative whiteboards, polls, and Q&A for engaging meetings.", bg: "bg-purple-50" },
+              { icon: <Globe className="w-6 h-6 text-red-600" />, title: "Works Everywhere", desc: "Browser-based with native apps for iOS, Android, Mac, and Windows — no installs required.", bg: "bg-red-50" },
+              { icon: <Video className="w-6 h-6 text-indigo-600" />, title: "Meeting Recording", desc: "Record and share meetings with auto-generated transcripts and highlights.", bg: "bg-indigo-50" },
             ].map((f) => (
-              <div
-                key={f.title}
-                className="p-6 rounded-2xl border border-gray-100 hover:border-gray-200 hover:shadow-md transition-all group"
-              >
-                <div className={`w-12 h-12 ${f.bg} rounded-xl flex items-center justify-center mb-4`}>
-                  {f.icon}
-                </div>
+              <div key={f.title} className="p-6 rounded-2xl border border-gray-100 hover:border-gray-200 hover:shadow-md transition-all group">
+                <div className={`w-12 h-12 ${f.bg} rounded-xl flex items-center justify-center mb-4`}>{f.icon}</div>
                 <h3 className="text-lg font-semibold text-gray-900 mb-2">{f.title}</h3>
                 <p className="text-gray-500 text-sm leading-relaxed">{f.desc}</p>
               </div>
